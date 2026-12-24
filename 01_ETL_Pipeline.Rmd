@@ -1,0 +1,631 @@
+---
+title: "Building an ETL Pipeline for Toronto's Distribution Watermain Data"
+author: "Chelsey Ma"
+output: html_notebook
+---
+
+*Course: Fundamentals of Geospatial Data Analytics*
+
+*Centre of Geographic Sciences (COGS), Nova Scotia Community College (NSCC)*
+
+*Fall 2026*
+
+# 1. Introduction
+
+This project was originally developed as part of the Fundamentals of Geospatial Data Analytics course at NSCC and was later revised based on instructor feedback.
+
+The dataset comes from the City of Toronto's Open Data portal and contains information about distribution watermains, including their material, diameter, installation date, construction year, measured length and location.
+
+I chose this dataset because of my interest in municipal infrastructure and asset management, particularly the quality and management of spatial asset data.
+
+The goal of this project is to build a reproducible ETL pipeline to extract, clean, validate and prepare the data for further analysis. The cleaned dataset will be used in a separate notebook to explore watermain characteristics and their spatial distribution across Toronto's neighbourhoods.
+
+```{r install-packages}
+
+# install any packages that are missing
+pkgs <- c("tidyverse", "sf", "here", "httr2", "lubridate")
+
+missing_pkgs <- setdiff(pkgs, rownames(installed.packages()))
+if (length(missing_pkgs) > 0) install.packages(missing_pkgs)
+
+library(tidyverse)
+library(sf)
+library(here)
+library(httr2)
+library(lubridate)
+
+options(scipen = 999) # print numbers in full rather than in scientific notation
+
+```
+
+# 2. Getting the Data
+
+The data comes from the City of Toronto's [Open Data portal](https://open.toronto.ca/dataset/watermains/).
+
+I initially tried using its CKAN API to retrieve the download link directly from R. However, since the dataset is updated regularly, the records may change over time. To keep the data consistent across the ETL and EDA notebooks, I downloaded a copy of the original dataset and uploaded it to GitHub.
+
+The dataset is read directly from GitHub, where the original GeoPackage is stored in the `data/raw/` folder.
+
+The downloaded file is the Distribution Watermain GeoPackage in MTM zone 10 (EPSG:2952), which preserves the pipe geometries and uses metres as its unit of measurement.
+
+- **Download date:** November 11, 2026
+
+- **Data format:** GeoPackage (.gpkg)
+
+- **Coordinate reference system:** NAD83(CSRS) / MTM zone 10 (EPSG:2952)
+
+- **Original dataset:** [distribution_watermain_2952.gpkg](https://github.com/chelseym27/Toronto-Watermains-Analysis/blob/main/data/raw/distribution_watermain_2952.gpkg)
+
+The original data is kept unchanged, while all data cleaning and transformation steps are carried out in R.
+
+```{r read-geopackage-from-web}
+water_raw <- st_read("https://raw.githubusercontent.com/chelseym27/Toronto-Watermains-Analysis/main/data/raw/distribution_watermain_2952.gpkg")
+
+water_raw
+```
+
+# 3. Inspecting the Raw Data
+
+Before cleaning the data, I checked its size, fields, data types and spatial properties:
+
+- The dataset contains **46,967 watermain segments**.
+
+- There are 9 attribute fields, including ID, asset identification, type, diameter, material, installation date, construction year, measured length, and location description.
+
+- The geometry type is MULTILINESTRING.
+
+- The CRS is NAD83(CSRS) / MTM zone 10 (EPSG:2952), with metres as the unit.
+
+```{r inspect-raw}
+# check the number of records and fields
+glimpse(water_raw)
+
+# check the coordinate reference system
+st_crs(water_raw)$epsg
+
+# check the geometry
+table(st_geometry_type(water_raw))
+```
+
+## Field Descriptions
+
+To provide a clearer understanding of the dataset, I summarized the original fields and their descriptions in the table below. These descriptions are based on the field names and the information available from Toronto Open Data.
+
+| Field Name | Description | Unit |
+|----|----|----|
+| `X_id` | Row identifier | \- |
+| `Watermain.Asset.Identification` | Unique identifier for each watermain asset | \- |
+| `Watermain.Type` | Watermain type code | \- |
+| `Watermain.Diameter` | Pipe diameter | mm |
+| `Watermain.Material` | Pipe material code | \- |
+| `Watermain.Install.Date` | Recorded installation date | \- |
+| `Watermain.Construction.Year` | Recorded construction year | Year |
+| `Watermain.Measured.Length` | Recorded watermain segment length | m |
+| `Watermain.Location.Description` | Location description, typically a street name | \- |
+| `geom` | Spatial geometry representing the watermain segment | \- |
+
+The nine attribute fields and the geometry field are listed using their original names. Field names and data types will be standardized in the following sections.
+
+# 4. Renaming Columns
+
+The original column names are quite long, so I renamed them using snake_case.
+
+I also removed `X_id`, which is an additional row identifier. The original asset ID is kept for reference.
+
+```{r rename-columns}
+
+water_clean <- water_raw %>%
+  rename(
+    asset_id = Watermain.Asset.Identification,
+    watermain_type = Watermain.Type,
+    diameter = Watermain.Diameter,
+    material = Watermain.Material,
+    install_date = Watermain.Install.Date,
+    construction_year = Watermain.Construction.Year,
+    measured_length = Watermain.Measured.Length,
+    location_desc = Watermain.Location.Description
+  ) %>%
+  select(-X_id)
+
+glimpse(water_clean)
+
+```
+
+# 5. Fixing Data Types
+
+I checked the data types and found that `construction_year` was stored as double and `install_date` as character.
+
+I converted `construction_year` to integer and `install_date` to Date to make them more suitable for analysis.
+
+```{r convert-data-type}
+
+water_clean <- water_clean %>%
+  mutate(
+    construction_year = as.integer(construction_year),
+    install_date = as_date(install_date)
+  )
+
+glimpse(water_clean)
+
+```
+
+# 6. Handling Missing Values
+
+## 6.1 Identifying Missing Values
+
+I checked the dataset for missing values and found some missing diameters, installation dates, construction years and measured lengths.
+
+`install_date` and `construction_year` both have 687 missing values. `measured_length` has 120 and diameter has 44.
+
+```{r na-count-watermains}
+water_clean %>%
+  st_drop_geometry() %>%
+  summarise(across(everything(), ~ sum(is.na(.x)))) %>%
+  pivot_longer(everything(), names_to = "column", values_to = "n_missing") %>%
+  arrange(desc(n_missing))
+
+```
+
+## 6.2 Checking Disguised Missing Values
+
+There may still be some missing values in disguise, so I checked the categorical fields `material` and `watermain_type`, as well as the text fields `asset_id` and `location_desc`.
+
+For `material`, I found 20 records with `"None"` and 813 with `"UNK"`. `"None"` seems to indicate missing information, while `"UNK"` may stand for "Unknown". Although I couldn't find an official data dictionary for this dataset, a report by the National Research Council Canada (NRC) uses `"UNK"` to represent unknown pipe material [1]. So I decided to treat both values as missing and convert them to `NA` later.
+
+For `watermain_type`, all 46,967 records have the same value `"0"`. I will decide whether to keep this field in Section 7.
+
+For `asset_id`, I found no values matching the missing-value indicators I searched for, including `"unknown"`, `"none"`, `"n/a"`, and blank strings.
+
+For `location_desc`, I found 29 records with `"None"`. I checked the matching records to make sure they were not street names containing the search terms. The results showed that `"None"` was used as a standalone value, so I decided to treat them as missing values.
+
+```{r disguised-na-scan-character}
+# check material codes
+water_clean %>%
+  st_drop_geometry() %>%
+  count(material, sort = TRUE)
+
+# check watermain types
+water_clean %>%
+  st_drop_geometry() %>%
+  count(watermain_type, sort = TRUE)
+
+# check asset IDs for possible missing values
+water_clean %>%
+  st_drop_geometry() %>%
+  filter(
+    str_detect(asset_id, regex("unknown|none|n/a", ignore_case = TRUE)) |
+      str_trim(asset_id) == ""
+  ) %>%
+  count(asset_id)
+
+# check location descriptions
+water_clean %>%
+  st_drop_geometry() %>%
+  filter(
+    str_detect(location_desc, regex("unknown|none|n/a", ignore_case = TRUE)) |
+      str_trim(location_desc) == ""
+  ) %>%
+  count(location_desc)
+
+water_clean %>%
+  st_drop_geometry() %>%
+  filter(
+    str_detect(location_desc, regex("unknown|none|n/a", ignore_case = TRUE)) |
+      str_trim(location_desc) == ""
+  ) %>%
+  select(asset_id, location_desc)
+```
+
+I used `summary()` to check the ranges of the numeric and date fields. The minimum diameter is 19, the minimum measured length is 0.09962, and the construction years range from 1870 to 2026. I didn't find any obvious invalid values based on these ranges.
+
+However, there may still be unusual values within these ranges, so I will check them further in Section 8.
+
+```{r disguised-na-scan-numeric-date}
+
+summary(water_clean$diameter)
+summary(water_clean$measured_length)
+summary(water_clean$construction_year)
+summary(water_clean$install_date)
+
+```
+
+## 6.3 Handling Missing Values
+
+I converted `"UNK"` and `"None"` in `material`, and `"None"` in `location_desc` to `NA`, as they likely represent missing values.
+
+I decided to keep records with missing values because their other attributes and geometries may still be useful for further analysis.
+
+Missing values in material, diameter, installation date and construction year are retained as `NA`. For the 120 records with missing measured lengths, it is possible to estimate their lengths from the existing geometries. This will be explored after checking the spatial data in Section 9.
+
+```{r missing-value-replace-with-na}
+
+# replace unknown material codes with NA
+water_clean <- water_clean %>%
+  mutate(
+    material = na_if(material, "UNK"),
+    material = na_if(material, "None"),
+    location_desc = na_if(location_desc, "None")
+  )
+
+# check missing values again
+colSums(is.na(water_clean))
+
+```
+
+# 7. Selecting Relevant Columns and Rows
+
+In Section 6.2, I checked `watermain_type` and found that all 46,967 records have the same value `"0"`. Since this field does not provide useful information for further analysis, I decided to remove it.
+
+I kept the other columns because they contain information about the watermain assets that may be useful in the subsequent exploratory analysis. I did not remove any rows at this stage, as explained in Section 6.3.
+
+```{r remove-unuseful-column}
+water_clean <- water_clean %>%
+  select(-watermain_type)
+```
+
+# 8. Checking Data Consistency and Errors
+
+## 8.1 Checking Numeric Values
+
+The numeric ranges were already checked in Section 6.2. All non-missing diameters and measured lengths are positive, and construction years range from 1870 to 2026.
+
+Some values, such as the very short watermain segments, may be unusual, but they are not necessarily errors. I decided to keep these records because there is not enough information to confirm that they are incorrect.
+
+## 8.2 Checking Date Consistency
+
+Earlier, I noticed that many installation dates were January 1, so I wanted to check whether January 1 was used as a default date rather than the actual installation date.
+
+I found that 45,901 out of 46,280 valid installation dates (about 99.2%) fall on January 1. This suggests that January 1 may have been used as a default date when the exact month and day were unavailable.
+
+I decided to retain the dates, but the subsequent exploratory data analysis will focus on construction years, as the exact months and days may be unreliable.
+
+```{r check-default-installation-dates}
+# check for possible default installation dates
+water_clean %>%
+  st_drop_geometry() %>%
+  summarise(
+    total_dates = sum(!is.na(install_date)),
+    january_1 = sum(
+      month(install_date) == 1 & day(install_date) == 1,
+      na.rm = TRUE
+    )
+  )
+```
+
+I also compared the year in `install_date` with `construction_year` to check for any inconsistencies between the two fields.
+
+```{r compare-installation-and-construction-years}
+
+# compare installation year with construction year
+water_clean %>%
+  st_drop_geometry() %>%
+  filter(!is.na(install_date), !is.na(construction_year)) %>%
+  summarise(
+    different_years = sum(
+      year(install_date) != construction_year
+    )
+  )
+
+```
+
+I found 2 records where the installation year and construction year do not match.
+
+```{r inspect-inconsistent-years}
+
+# inspect records with inconsistent years
+water_clean %>%
+  st_drop_geometry() %>%
+  filter(
+    !is.na(install_date),
+    !is.na(construction_year),
+    year(install_date) != construction_year
+  ) %>%
+  select(asset_id, install_date, construction_year, location_desc)
+```
+
+For `LN100291`, the installation year is 0980, while the construction year is 1980. This looks like a typo, possibly a missing "1" at the beginning of the installation year. I decided to correct the installation date to `1980-01-01` based on the construction year, although I could not independently verify the original installation date.
+
+For `LN1352432`, the installation year is 1908 and the construction year is 1905. This difference may be reasonable, so I decided to keep the original values.
+
+```{r modify-typo}
+
+# correct the likely typo in the installation date
+water_clean <- water_clean %>%
+  mutate(
+    install_date = if_else(
+      asset_id == "LN100291",
+      as_date("1980-01-01"),
+      install_date
+    )
+  )
+
+# check the modified installation date
+water_clean %>%
+  st_drop_geometry() %>%
+  filter(asset_id == "LN100291") %>%
+  select(asset_id, install_date, construction_year)
+```
+
+## 8.3 Checking Categorical Values and Asset IDs
+
+I already checked the categorical values in Section 6.2. Here, I checked whether the material codes contain extra spaces or inconsistent capitalization.
+
+I also checked for duplicate `asset_id` values to see whether the same asset ID appears in multiple records.
+
+Both checks returned 0 rows, so I didn't find any issues with material code formatting or duplicate asset IDs. No further changes were needed.
+
+```{r inconsistency-check}
+# check for inconsistent material codes
+water_clean %>%
+  st_drop_geometry() %>%
+  filter(
+    material != str_trim(material) |
+      material != str_to_upper(material)
+  ) %>%
+  count(material)
+
+# check for duplicate asset IDs
+water_clean %>%
+  st_drop_geometry() %>%
+  count(asset_id) %>%
+  filter(n > 1)
+```
+
+# 9. Checking Spatial Data
+
+The dataset uses EPSG:2952 (NAD83 (CSRS) / MTM zone 10). I checked the CRS and geometry type, as well as whether there were any invalid or empty geometries.
+
+All 46,967 features are MULTILINESTRING geometries, with no invalid or empty geometries found. Since the CRS is already suitable for spatial analysis in Toronto, no geometry repairs or CRS transformations were needed.
+
+```{r spatial-data-check}
+
+# check CRS and geometry
+st_crs(water_clean)$epsg
+table(st_geometry_type(water_clean))
+
+# check for invalid and empty geometries
+sum(!st_is_valid(water_clean))
+sum(st_is_empty(water_clean))
+
+```
+
+Since the geometries are valid and the dataset uses a projected CRS with metres as its unit, the length of each watermain segment can be calculated directly from its geometry.
+
+# 10. Watermain Length Validation and Estimation
+
+## 10.1 Calculating Geometry Length
+
+The dataset contains 120 records with missing measured lengths. Since the watermain geometries are available, I calculated the length of each segment using `st_length()`. The calculated lengths will be compared with the existing measured lengths before being used to estimate missing values.
+
+```{r calculate-geometry-length}
+
+water_clean <- water_clean %>%
+  mutate(
+    geometry_length = as.numeric(st_length(geom))
+  )
+
+summary(water_clean$geometry_length)
+
+```
+
+## 10.2 Comparing Measured and Geometry Lengths
+
+Before using the calculated geometry lengths to estimate missing values, I compared them with the existing measured lengths. Only records with both lengths available were included in this comparison.
+
+```{r compare-watermain-lengths}
+
+water_clean %>%
+  st_drop_geometry() %>%
+  filter(!is.na(measured_length), !is.na(geometry_length)) %>%
+  mutate(
+    length_difference = abs(measured_length - geometry_length)
+  ) %>%
+  summarise(
+    n = n(),
+    min_difference = min(length_difference),
+    mean_difference = mean(length_difference),
+    median_difference = median(length_difference),
+    p95_difference = quantile(length_difference, 0.95),
+    max_difference = max(length_difference)
+  ) %>%
+  knitr::kable(digits = 4)
+
+```
+
+A total of 46,847 watermain segments were included in the comparison. The median absolute difference was approximately 0.01 m, and 95% of the segments had a difference of less than 0.05 m.
+
+The measured and geometry lengths are therefore very close for most segments. The relatively high mean difference of 0.68 m and the maximum difference of 475.20 m suggest that some segments have much larger discrepancies.
+
+To better understand these discrepancies, I examined the 10 segments with the largest absolute differences.
+
+```{r inspect-largest-length-differences}
+
+water_clean %>%
+  st_drop_geometry() %>%
+  filter(!is.na(measured_length), !is.na(geometry_length)) %>%
+  mutate(
+    length_difference = abs(measured_length - geometry_length)
+  ) %>%
+  arrange(desc(length_difference)) %>%
+  select(asset_id, location_desc, measured_length,
+         geometry_length, length_difference) %>%
+  head(10) %>%
+  knitr::kable(digits = 2)
+
+```
+
+For all 10 segments with the largest differences, the measured lengths are greater than the geometry lengths. Two segments on Simcoe Street have the same measured length of 472.55 m, while their geometry lengths are only 12.73 m and 15.39 m.
+
+One possible explanation is that some watermains were split into shorter segments while retaining their original length attributes.
+
+Given the close agreement between the two lengths for most records, I decided to use geometry lengths to estimate missing measured lengths and retain the existing recorded values.
+
+## 10.3 Estimating Missing Lengths
+
+```{r check-missing-length-records}
+
+water_clean %>%
+  st_drop_geometry() %>%
+  filter(is.na(measured_length)) %>%
+  summarise(
+    n = n(),
+    missing_geometry_length = sum(is.na(geometry_length)),
+    non_positive_length = sum(geometry_length <= 0, na.rm = TRUE),
+    min_length = min(geometry_length, na.rm = TRUE),
+    max_length = max(geometry_length, na.rm = TRUE)
+  ) %>%
+  knitr::kable(digits = 4)
+
+```
+
+All 120 records with missing measured lengths have positive geometry lengths, ranging from 0.94 m to 633.69 m.
+
+To keep track of the original and estimated values, I created two additional fields:
+
+- `analysis_length`: The recorded length if available, otherwise the calculated geometry length.
+
+- `length_source`: Indicates whether the length comes from the original record or the geometry.
+
+The original `measured_length` field is retained for reference.
+
+```{r estimate-missing-lengths}
+
+water_clean <- water_clean %>%
+  mutate(
+    analysis_length = if_else(
+      is.na(measured_length),
+      geometry_length,
+      measured_length
+    ),
+    length_source = if_else(
+      is.na(measured_length),
+      "Geometry",
+      "Recorded"
+    )
+  )
+
+```
+
+```{r check-length-source}
+
+water_clean %>%
+  st_drop_geometry() %>%
+  count(length_source)
+
+sum(is.na(water_clean$analysis_length))
+
+```
+
+## 10.4 Assessing the Impact of Length Estimation
+
+After estimating the missing lengths, I calculated the total watermain length before and after the estimation to assess its impact on the dataset.
+
+```{r assess-length-estimation}
+
+water_clean %>%
+  st_drop_geometry() %>%
+  summarise(
+    original_length_km = sum(measured_length, na.rm = TRUE) / 1000,
+    estimated_length_km = sum(geometry_length[length_source == "Geometry"]) / 1000,
+    final_length_km = sum(analysis_length) / 1000,
+    estimated_percentage = estimated_length_km / final_length_km * 100
+  ) %>%
+  knitr::kable(digits = 2)
+
+```
+
+The total watermain length increased from 5,584.89 km to 5,595.36 km after estimating the missing lengths.
+
+The estimated length of the 120 segments is 10.47 km, accounting for approximately 0.19% of the final total length. This suggests that the missing lengths had a limited impact on the overall network length.
+
+The estimation improves the completeness of the dataset by including all 46,967 segments in subsequent segment-length analysis.
+
+# 11. Final Cleaned Dataset
+
+The final dataset contains 46,967 watermain segments with 10 attribute fields and their original geometries.
+
+In the above sections, I renamed the columns, corrected the data types, handled disguised missing values, and removed the constant `watermain_type` field. I also corrected one likely installation date typo and checked the spatial data.
+
+Three additional fields were created to calculate geometry lengths, estimate missing measured lengths and track the source of each length value.
+
+The cleaned dataset is now ready for exploratory data analysis and spatial visualization.
+
+## 11.1 Final Data Inspection
+
+```{r generate-final-data}
+
+watermains_clean <- water_clean
+
+# check the final dataset
+glimpse(watermains_clean)
+```
+
+## 11.2 Final Data Quality Summary
+
+After completing all cleaning and transformation steps, I checked the final dataset for remaining missing values.
+
+```{r final-missing-value-check}
+
+watermains_clean %>%
+  st_drop_geometry() %>%
+  summarise(across(everything(), ~ sum(is.na(.x)))) %>%
+  pivot_longer(
+    everything(),
+    names_to = "column",
+    values_to = "n_missing"
+  ) %>%
+  mutate(
+    missing_percentage = n_missing / nrow(watermains_clean) * 100
+  ) %>%
+  arrange(desc(n_missing)) %>%
+  knitr::kable(digits = 2)
+
+```
+
+## 11.3 Exporting the Cleaned Dataset
+
+The final cleaned dataset is saved as an RDS file in the `data/processed/` folder. The RDS format preserves the attribute fields, data types, geometries and coordinate reference system.
+
+This file will be used as the input for the exploratory data analysis notebook.
+
+```{r export-cleaned-data}
+
+saveRDS(watermains_clean, "data/processed/watermains_clean.rds")
+
+```
+
+# 12. Conclusion
+
+The ETL process prepared 46,967 watermain segments for further analysis while preserving their original geometries.
+
+By comparing recorded lengths with geometry lengths, I was able to estimate the missing lengths of 120 segments and include an additional 10.47 km of watermains in the length-based analysis. The original measured lengths and the sources of the estimated values are retained for future reference.
+
+Some limitations remain, including missing material codes, construction years and diameters, possible default installation dates, and discrepancies between recorded and geometry lengths. These will be taken into consideration in the subsequent exploratory data analysis.
+
+# Use of Generative AI
+
+For this notebook, I referred to the R Notebooks used in class, ran the code in RStudio, checked the results, and made changes where needed.
+
+I used ChatGPT to help me with the following:
+
+- I wrote the ETL workflow, and used ChatGPT to review it and give me suggestions. I also used it to review my R code, troubleshoot errors during the process.
+
+- In Section 6, I used ChatGPT to look up the meanings of the material codes and find a relevant NRC report. I checked the source and included it in my references.
+
+- In Section 8, ChatGPT suggested additional data quality checks, including checking for possible default installation dates and comparing installation years with construction years.
+
+- In Section 9, ChatGPT suggested using `st_is_empty()` to check for empty geometries, in addition to the geometry validity checks covered in class.
+
+- After finishing the notebook, I used ChatGPT to check for typos, grammar mistakes and reference format.
+
+- During the revision of the original Project 1 notebook, I incorporated instructor feedback and used ChatGPT to help develop additional length validation checks, estimate missing watermain lengths, and organize the project files. I ran the code in RStudio and reviewed the results throughout the process.
+
+# References
+
+[1] Newton, L. A., & Vanier, D. J. (2006). *MIIP report: The state of Canadian sewers—Analysis of asset inventory and condition* (Client Report No. B-5123.11). National Research Council Canada. <https://doi.org/10.4224/20377909>
+
+[2] City of Toronto. (n.d.). Watermains [Data set]. Toronto Open Data. [https://open.toronto.ca/dataset/watermains/](https://open.toronto.ca/dataset/watermains)
+
+[3] City of Toronto. (n.d.). *Open Government Licence - Toronto*. <https://open.toronto.ca/open-data-licence/>
+
+Contains information licensed under the Open Government Licence - Toronto.
