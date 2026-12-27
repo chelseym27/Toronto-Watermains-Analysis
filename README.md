@@ -18,12 +18,10 @@ This project was originally developed as part of my GIS studies at COGS and was 
 
 ## Project Notebooks
 
-| Notebook | Description |
-|---|---|
-| [01 – ETL Pipeline](01_ETL_Pipeline.Rmd) | Data preparation, quality assessment and missing value treatment |
-| [02 – Exploratory Data Analysis](02_Exploratory_Data_Analysis.Rmd) | Descriptive statistics, variable relationships and neighbourhood-level spatial analysis |
-
-The rendered HTML notebooks are available in the [reports folder](reports/).
+| Notebook | Source Code | Online Report |
+|---|---|---|
+| 01 - ETL Pipeline | [View R Markdown](01_ETL_Pipeline.Rmd) | [View Report](https://chelseym27.github.io/Toronto-Watermains-Analysis/reports/01_ETL_Pipeline.nb.html) |
+| 02 - Exploratory Data Analysis | [View R Markdown](02_Exploratory_Data_Analysis.Rmd) | [View Report](https://chelseym27.github.io/Toronto-Watermains-Analysis/reports/02_Exploratory_Data_Analysis.nb.html) |
 
 ## Data Sources
 
