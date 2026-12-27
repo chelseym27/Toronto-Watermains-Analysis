@@ -111,6 +111,7 @@ Toronto-Watermains-Analysis/
 ├── data/
 │   ├── raw/
 │   └── processed/
+├── figures/
 ├── reports/
 ├── 01_ETL_Pipeline.Rmd
 ├── 02_Exploratory_Data_Analysis.Rmd
