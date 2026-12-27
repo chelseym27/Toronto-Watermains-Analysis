@@ -67,6 +67,32 @@ Fixed data snapshots are stored in the repository to support reproducibility.
 - Pre-1946 watermains are more prominent in central and southern Toronto, while watermains constructed between 1946 and 1969 are more prominent in surrounding suburban areas.
 - Watermains built in 2000 or later account for relatively high proportions of the network in several suburban and downtown neighbourhoods.
 
+## Selected Visualizations
+
+### Historical Construction Patterns
+
+![Historical watermain construction periods](figures/historical_watermain_periods.png)
+
+Watermains built before 1946 and between 1946 and 1969 show distinct spatial patterns across Toronto's neighbourhoods.
+
+### Recently Constructed Watermains
+
+![Watermains built in 2000 or later](figures/watermains_since_2000.png)
+
+Higher proportions of recently constructed watermains are found in both suburban and established urban areas.
+
+### Material Composition over Time
+
+![Watermain material composition by construction decade](figures/material_by_construction_decade.png)
+
+The material composition of Toronto's existing watermain network varies considerably across construction decades, shifting from predominantly cast iron to ductile iron and later to PVC.
+
+### Material Composition by Count and Length
+
+![Watermain material proportions](figures/material_count_length.png)
+
+Comparing segment counts with total lengths provides different perspectives on the material composition of the network.
+
 ## Tools and Technologies
 
 - R and RStudio
