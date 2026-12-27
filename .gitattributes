@@ -1,0 +1,5 @@
+# Classify R Notebooks as R
+*.Rmd linguist-language=R linguist-detectable=true
+
+# Exclude generated HTML reports from language statistics
+reports/*.html linguist-generated=true
